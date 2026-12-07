@@ -1,10 +1,29 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { db } from './db.js';
 
 const SESSION_COOKIE = 'fechapix_session';
-const SECRET =
-  process.env.FECHAPIX_SECRET ||
-  crypto.createHash('sha256').update('fechapix-local-v1-secret-2026').digest('hex');
+
+function loadOrCreateSecret() {
+  if (process.env.FECHAPIX_SECRET && process.env.FECHAPIX_SECRET.length >= 24) {
+    return process.env.FECHAPIX_SECRET;
+  }
+  const secretFile = path.resolve(process.cwd(), 'data', '.session_secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(48).toString('hex');
+  }
+}
+
+const SECRET = loadOrCreateSecret();
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');

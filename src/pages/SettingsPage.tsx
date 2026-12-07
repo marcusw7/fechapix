@@ -62,11 +62,9 @@ export function SettingsPage() {
 
   const generateTestPix = async () => {
     setCopiedTest(false);
-    const res = await api<{ pix: PixData; normalizedPixKey?: string }>('/api/public/checkout-pix', {
+    const res = await api<{ pix: PixData; normalizedPixKey?: string }>('/api/auth/test-pix', {
       method: 'POST',
       body: JSON.stringify({
-        planName: 'Teste Pix',
-        amount: 1.0,
         pixKey: pixKey || user?.email,
         pixKeyType,
         companyName,

@@ -21,37 +21,86 @@ const PORT = Number(process.env.PORT || 3001);
 
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+  );
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
+const DEV_ORIGINS = new Set(['http://localhost:5173', 'http://localhost:3001']);
+if (process.env.ALLOWED_ORIGIN) {
+  DEV_ORIGINS.add(process.env.ALLOWED_ORIGIN);
+}
+
 app.use(
   cors({
-    origin: true,
+    origin(origin, callback) {
+      // Allow same-origin requests (no Origin header) and configured origins
+      if (!origin || DEV_ORIGINS.has(origin)) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     credentials: true,
   })
 );
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '512kb' }));
 app.use(cookieParser());
 
-// Lightweight in-memory rate limiter for auth routes
-const authAttempts = new Map();
-function authRateLimit(req, res, next) {
-  const key = req.ip || 'local';
-  const now = Date.now();
-  const entry = authAttempts.get(key) || { count: 0, resetAt: now + 60_000 };
-  if (now > entry.resetAt) {
-    entry.count = 0;
-    entry.resetAt = now + 60_000;
-  }
-  entry.count += 1;
-  authAttempts.set(key, entry);
-  if (entry.count > 30) {
-    return res.status(429).json({ error: 'Muitas tentativas. Aguarde 1 minuto e tente novamente.' });
-  }
-  next();
+function createRateLimiter(maxPerMin) {
+  const buckets = new Map();
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of buckets.entries()) {
+      if (now > v.resetAt) buckets.delete(k);
+    }
+  }, 60_000).unref();
+
+  return (req, res, next) => {
+    const key = req.ip || 'local';
+    const now = Date.now();
+    const entry = buckets.get(key) || { count: 0, resetAt: now + 60_000 };
+    if (now > entry.resetAt) {
+      entry.count = 0;
+      entry.resetAt = now + 60_000;
+    }
+    entry.count += 1;
+    buckets.set(key, entry);
+    if (entry.count > maxPerMin) {
+      return res.status(429).json({ error: 'Muitas requisições. Aguarde 1 minuto e tente novamente.' });
+    }
+    next();
+  };
+}
+
+const authRateLimit = createRateLimiter(20);
+const publicWriteRateLimit = createRateLimiter(45);
+
+const CHECKOUT_PLANS = {
+  autonomo: { name: 'Plano Autônomo Mensal', amount: 97 },
+  fundador: { name: 'Licença Fundador Anual FechaPix', amount: 497 },
+  whitelabel: { name: 'Setup White-Label FechaPix', amount: 1497 },
+};
+
+function sanitizeBrandColor(color, fallback = '#10b981') {
+  return typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color) ? color : fallback;
+}
+
+function sanitizeSignatureDataUrl(url) {
+  if (!url) return '';
+  if (typeof url !== 'string') return '';
+  if (!url.startsWith('data:image/png;base64,')) return '';
+  if (url.length > 180_000) return '';
+  return url;
 }
 
 function getPrimaryOwner() {
@@ -369,13 +418,30 @@ app.put('/api/auth/profile', requireAuth, (req, res) => {
     String(whatsapp ?? req.user.whatsapp).replace(/\D/g, ''),
     normalizedPixKey,
     (pix_city || req.user.pix_city || 'SAO PAULO').trim().toUpperCase().slice(0, 15),
-    brand_color || req.user.brand_color || '#10b981',
+    sanitizeBrandColor(brand_color, req.user.brand_color || '#10b981'),
     Math.max(1000, Number(revenue_goal || req.user.revenue_goal || 10000)),
     req.user.id
   );
 
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   res.json({ user: sanitizeUser(updated) });
+});
+
+app.post('/api/auth/test-pix', requireAuth, async (req, res) => {
+  const { pixKey, pixKeyType = 'auto', companyName, pixCity } = req.body || {};
+  const rawPixKey = pixKey || req.user.pix_key || req.user.email;
+  const resolvedPixKey = normalizePixKey(rawPixKey, pixKeyType);
+  const resolvedCompany = (companyName || req.user.company_name || 'FECHAPIX').trim();
+  const resolvedCity = (pixCity || req.user.pix_city || 'SAO PAULO').trim();
+
+  const pix = await buildPixData({
+    pixKey: resolvedPixKey,
+    companyName: resolvedCompany,
+    pixCity: resolvedCity,
+    amount: 1.0,
+    description: 'Teste Pix',
+  });
+  res.json({ normalizedPixKey: resolvedPixKey, pix });
 });
 
 // ---------- DASHBOARD ----------
@@ -762,18 +828,25 @@ app.get('/api/public/proposals/:slug', async (req, res) => {
   });
 });
 
-app.post('/api/public/proposals/:slug/pix', async (req, res) => {
+app.post('/api/public/proposals/:slug/pix', publicWriteRateLimit, async (req, res) => {
   const row = db.prepare('SELECT * FROM proposals WHERE slug = ?').get(req.params.slug);
   if (!row) return res.status(404).json({ error: 'Proposta não encontrada.' });
   const owner = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
 
   const proposal = hydrateProposal(row);
   const { selected_package_id, selected_addons, pay_full } = req.body || {};
+  const pkgChoice = row.signed_at ? proposal.selected_package_id : (selected_package_id || proposal.selected_package_id);
+  const addonsChoice = row.signed_at
+    ? proposal.selected_addons
+    : Array.isArray(selected_addons)
+    ? selected_addons
+    : proposal.selected_addons;
+
   const totals = computeTotals(
     proposal.packages,
     proposal.addons,
-    selected_package_id || proposal.selected_package_id,
-    Array.isArray(selected_addons) ? selected_addons : proposal.selected_addons,
+    pkgChoice,
+    addonsChoice,
     proposal.pix_discount_percent,
     proposal.deposit_percent
   );
@@ -784,26 +857,29 @@ app.post('/api/public/proposals/:slug/pix', async (req, res) => {
     companyName: owner.company_name,
     pixCity: owner.pix_city,
     amount: chargeAmount,
-    txid: `FP${proposal.id.replace(/[^a-zA-Z0-9]/g, '').slice(-10).toUpperCase()}`,
-    description: proposal.title.slice(0, 32),
+    description: proposal.title.slice(0, 25),
   });
 
   res.json({ totals, chargeAmount, pix });
 });
 
-app.post('/api/public/proposals/:slug/event', (req, res) => {
+app.post('/api/public/proposals/:slug/event', publicWriteRateLimit, (req, res) => {
   const row = db.prepare('SELECT id FROM proposals WHERE slug = ?').get(req.params.slug);
   if (!row) return res.status(404).json({ error: 'Proposta não encontrada.' });
   const { event_type, label } = req.body || {};
-  if (event_type && label) {
+  const allowedTypes = new Set(['pix_copied', 'whatsapp_clicked', 'package_selected']);
+  if (allowedTypes.has(event_type) && label) {
     logEvent(row.id, String(event_type).slice(0, 32), String(label).slice(0, 140));
   }
   res.json({ ok: true });
 });
 
-app.post('/api/public/proposals/:slug/sign', async (req, res) => {
+app.post('/api/public/proposals/:slug/sign', publicWriteRateLimit, async (req, res) => {
   const row = db.prepare('SELECT * FROM proposals WHERE slug = ?').get(req.params.slug);
   if (!row) return res.status(404).json({ error: 'Proposta não encontrada.' });
+  if (row.signed_at) {
+    return res.status(409).json({ error: 'Esta proposta já foi assinada e está bloqueada contra alterações.' });
+  }
   const owner = db.prepare('SELECT * FROM users WHERE id = ?').get(row.user_id);
 
   const {
@@ -831,6 +907,7 @@ app.post('/api/public/proposals/:slug/sign', async (req, res) => {
   );
 
   const signedAt = new Date().toISOString();
+  const safeSignature = sanitizeSignatureDataUrl(signature_data_url);
   const signatureHash = crypto
     .createHash('sha256')
     .update(`${row.id}|${signer_name.trim()}|${signer_document.trim()}|${totals.pixTotal}|${signedAt}`)
@@ -856,9 +933,9 @@ app.post('/api/public/proposals/:slug/sign', async (req, res) => {
     totals.pixTotal,
     totals.depositAmount,
     signedAt,
-    signer_name.trim(),
-    signer_document.trim(),
-    signature_data_url || '',
+    signer_name.trim().slice(0, 120),
+    signer_document.trim().slice(0, 30),
+    safeSignature,
     signatureHash,
     row.id
   );
@@ -866,7 +943,7 @@ app.post('/api/public/proposals/:slug/sign', async (req, res) => {
   logEvent(
     row.id,
     'signed',
-    `Proposta aprovada e assinada por ${signer_name.trim()} (R$ ${totals.pixTotal.toFixed(2)})`
+    `Proposta aprovada e assinada por ${signer_name.trim().slice(0, 80)} (R$ ${totals.pixTotal.toFixed(2)})`
   );
 
   const chargeAmount = pay_full ? totals.pixTotal : totals.depositAmount;
@@ -875,15 +952,14 @@ app.post('/api/public/proposals/:slug/sign', async (req, res) => {
     companyName: owner.company_name,
     pixCity: owner.pix_city,
     amount: chargeAmount,
-    txid: `FP${row.id.replace(/[^a-zA-Z0-9]/g, '').slice(-10).toUpperCase()}`,
-    description: proposal.title.slice(0, 32),
+    description: proposal.title.slice(0, 25),
   });
 
   const updated = db.prepare('SELECT * FROM proposals WHERE id = ?').get(row.id);
   res.json({ proposal: hydrateProposal(updated), totals, chargeAmount, pix });
 });
 
-app.post('/api/public/proposals/:slug/confirm-pix-sent', (req, res) => {
+app.post('/api/public/proposals/:slug/confirm-pix-sent', publicWriteRateLimit, (req, res) => {
   const row = db.prepare('SELECT id, client_name FROM proposals WHERE slug = ?').get(req.params.slug);
   if (!row) return res.status(404).json({ error: 'Proposta não encontrada.' });
 
@@ -895,37 +971,33 @@ app.post('/api/public/proposals/:slug/confirm-pix-sent', (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- PUBLIC LANDING CHECKOUT PIX ----------
-app.post('/api/public/checkout-pix', async (req, res) => {
+// ---------- PUBLIC LANDING CHECKOUT PIX (STRICT SERVER-SIDE CATALOG) ----------
+app.post('/api/public/checkout-pix', publicWriteRateLimit, async (req, res) => {
+  const { planId = 'fundador' } = req.body || {};
+  const plan = CHECKOUT_PLANS[planId];
+  if (!plan) {
+    return res.status(400).json({ error: 'Plano inválido.' });
+  }
+
   const owner = getPrimaryOwner();
-  const {
-    planName = 'Plano Fundador Anual',
-    amount = 497,
-    pixKey,
-    pixKeyType = 'auto',
-    companyName,
-    pixCity,
-  } = req.body || {};
-  const rawPixKey =
-    pixKey || process.env.OWNER_PIX_KEY || owner?.pix_key || 'demo@fechapix.com.br';
-  const resolvedPixKey = normalizePixKey(rawPixKey, pixKeyType);
-  const resolvedCompany =
-    companyName || process.env.OWNER_COMPANY || owner?.company_name || 'FECHAPIX TECNOLOGIA';
-  const resolvedCity = pixCity || process.env.OWNER_PIX_CITY || owner?.pix_city || 'SAO PAULO';
+  const rawPixKey = process.env.OWNER_PIX_KEY || owner?.pix_key || 'demo@fechapix.com.br';
+  const resolvedPixKey = normalizePixKey(rawPixKey);
+  const resolvedCompany = process.env.OWNER_COMPANY || owner?.company_name || 'FECHAPIX';
+  const resolvedCity = process.env.OWNER_PIX_CITY || owner?.pix_city || 'SAO PAULO';
   const resolvedWhatsapp = process.env.OWNER_WHATSAPP || owner?.whatsapp || '';
 
   const pix = await buildPixData({
     pixKey: resolvedPixKey,
     companyName: resolvedCompany,
     pixCity: resolvedCity,
-    amount: Number(amount),
-    description: String(planName).slice(0, 25),
+    amount: plan.amount,
+    description: plan.name.slice(0, 25),
   });
   res.json({
-    planName,
-    amount: Number(amount),
+    planId,
+    planName: plan.name,
+    amount: plan.amount,
     recipientName: resolvedCompany,
-    normalizedPixKey: resolvedPixKey,
     whatsapp: resolvedWhatsapp,
     pix,
   });

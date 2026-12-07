@@ -53,7 +53,7 @@ export function LandingPage() {
     }
   };
 
-  const openPixCheckout = async (name: string, amount: number) => {
+  const openPixCheckout = async (planId: 'autonomo' | 'fundador' | 'whitelabel', name: string, amount: number) => {
     setCheckoutPlan({ name, amount });
     setCheckoutLoading(true);
     setCopiedPix(false);
@@ -64,7 +64,7 @@ export function LandingPage() {
         whatsapp?: string;
       }>('/api/public/checkout-pix', {
         method: 'POST',
-        body: JSON.stringify({ planName: name, amount }),
+        body: JSON.stringify({ planId }),
       });
       setCheckoutPix(res.pix);
       setCheckoutRecipient(res.recipientName || 'FechaPix');
@@ -417,7 +417,7 @@ export function LandingPage() {
                 ))}
               </ul>
               <button
-                onClick={() => openPixCheckout('Plano Autônomo Mensal', 97)}
+                onClick={() => openPixCheckout('autonomo', 'Plano Autônomo Mensal', 97)}
                 className="mt-7 w-full rounded-xl border border-zinc-700 hover:border-emerald-500/50 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold py-3 text-sm transition"
               >
                 Ativar via Pix (R$ 97)
@@ -452,7 +452,7 @@ export function LandingPage() {
                 ))}
               </ul>
               <button
-                onClick={() => openPixCheckout('Licença Fundador Anual FechaPix', 497)}
+                onClick={() => openPixCheckout('fundador', 'Licença Fundador Anual FechaPix', 497)}
                 className="mt-7 w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold py-3 text-sm transition shadow-lg shadow-emerald-500/20"
               >
                 Garantir Licença no Pix (R$ 497)
@@ -484,7 +484,7 @@ export function LandingPage() {
                 ))}
               </ul>
               <button
-                onClick={() => openPixCheckout('Setup White-Label FechaPix', 1497)}
+                onClick={() => openPixCheckout('whitelabel', 'Setup White-Label FechaPix', 1497)}
                 className="mt-7 w-full rounded-xl border border-zinc-700 hover:border-emerald-500/50 bg-zinc-900 hover:bg-zinc-800 text-white font-semibold py-3 text-sm transition"
               >
                 Solicitar Setup via Pix (R$ 1.497)

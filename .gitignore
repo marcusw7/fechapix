@@ -3,5 +3,6 @@ dist/
 data/*.sqlite
 data/*.sqlite-wal
 data/*.sqlite-shm
+data/.session_secret
 .env
 .DS_Store

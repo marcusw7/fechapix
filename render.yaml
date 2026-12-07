@@ -13,12 +13,12 @@ services:
       - key: FECHAPIX_SECRET
         generateValue: true
       - key: OWNER_PIX_KEY
-        value: "+5521984740684"
+        sync: false
       - key: OWNER_COMPANY
         value: "FechaPix"
       - key: OWNER_PIX_CITY
         value: "RIO DE JANEIRO"
       - key: OWNER_WHATSAPP
-        value: "5521984740684"
+        sync: false
       - key: HIDE_DEMO
         value: "false"
