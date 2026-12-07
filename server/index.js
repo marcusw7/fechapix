@@ -14,7 +14,7 @@ import {
   sanitizeUser,
   requireAuth,
 } from './auth.js';
-import { generatePixBrCode } from './pix.js';
+import { generatePixBrCode, normalizePixKey } from './pix.js';
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
@@ -155,24 +155,25 @@ function logEvent(proposalId, eventType, label, meta = {}) {
   ).run(`ev_${crypto.randomUUID().slice(0, 12)}`, proposalId, eventType, label, JSON.stringify(meta));
 }
 
-async function buildPixData({ pixKey, companyName, pixCity, amount, txid, description }) {
-  if (!pixKey) {
-    return { brCode: '', qrDataUrl: '', configured: false };
+async function buildPixData({ pixKey, companyName, pixCity, amount, description }) {
+  const normalizedKey = normalizePixKey(pixKey);
+  if (!normalizedKey) {
+    return { brCode: '', qrDataUrl: '', normalizedKey: '', configured: false };
   }
   const brCode = generatePixBrCode({
-    pixKey,
+    pixKey: normalizedKey,
     merchantName: companyName || 'FECHAPIX',
     merchantCity: pixCity || 'SAO PAULO',
     amount,
-    txid,
-    description,
+    txid: '***',
+    description: description || '',
   });
   const qrDataUrl = await QRCode.toDataURL(brCode, {
     width: 320,
     margin: 2,
     color: { dark: '#09090b', light: '#ffffff' },
   });
-  return { brCode, qrDataUrl, configured: true };
+  return { brCode, qrDataUrl, normalizedKey, configured: true };
 }
 
 // ---------- HEALTH ----------
@@ -207,7 +208,7 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
 
   const userId = `usr_${crypto.randomUUID().slice(0, 12)}`;
   const compName = (company_name || name).trim();
-  const cleanPixKey = (pix_key || normEmail).trim();
+  const cleanPixKey = normalizePixKey(pix_key || normEmail);
 
   db.prepare(`
     INSERT INTO users (id, name, email, password_hash, company_name, whatsapp, pix_key, pix_city)
@@ -340,10 +341,13 @@ app.put('/api/auth/profile', requireAuth, (req, res) => {
     document_id,
     whatsapp,
     pix_key,
+    pix_key_type,
     pix_city,
     brand_color,
     revenue_goal,
   } = req.body || {};
+
+  const normalizedPixKey = normalizePixKey(pix_key ?? req.user.pix_key, pix_key_type || 'auto');
 
   db.prepare(`
     UPDATE users SET
@@ -363,7 +367,7 @@ app.put('/api/auth/profile', requireAuth, (req, res) => {
     (company_tagline ?? req.user.company_tagline).trim(),
     (document_id ?? req.user.document_id).trim(),
     String(whatsapp ?? req.user.whatsapp).replace(/\D/g, ''),
-    (pix_key ?? req.user.pix_key).trim(),
+    normalizedPixKey,
     (pix_city || req.user.pix_city || 'SAO PAULO').trim().toUpperCase().slice(0, 15),
     brand_color || req.user.brand_color || '#10b981',
     Math.max(1000, Number(revenue_goal || req.user.revenue_goal || 10000)),
@@ -894,12 +898,20 @@ app.post('/api/public/proposals/:slug/confirm-pix-sent', (req, res) => {
 // ---------- PUBLIC LANDING CHECKOUT PIX ----------
 app.post('/api/public/checkout-pix', async (req, res) => {
   const owner = getPrimaryOwner();
-  const { planName = 'Plano Fundador Anual', amount = 497, pixKey } = req.body || {};
-  const resolvedPixKey =
+  const {
+    planName = 'Plano Fundador Anual',
+    amount = 497,
+    pixKey,
+    pixKeyType = 'auto',
+    companyName,
+    pixCity,
+  } = req.body || {};
+  const rawPixKey =
     pixKey || process.env.OWNER_PIX_KEY || owner?.pix_key || 'demo@fechapix.com.br';
+  const resolvedPixKey = normalizePixKey(rawPixKey, pixKeyType);
   const resolvedCompany =
-    process.env.OWNER_COMPANY || owner?.company_name || 'FECHAPIX TECNOLOGIA';
-  const resolvedCity = process.env.OWNER_PIX_CITY || owner?.pix_city || 'SAO PAULO';
+    companyName || process.env.OWNER_COMPANY || owner?.company_name || 'FECHAPIX TECNOLOGIA';
+  const resolvedCity = pixCity || process.env.OWNER_PIX_CITY || owner?.pix_city || 'SAO PAULO';
   const resolvedWhatsapp = process.env.OWNER_WHATSAPP || owner?.whatsapp || '';
 
   const pix = await buildPixData({
@@ -907,13 +919,13 @@ app.post('/api/public/checkout-pix', async (req, res) => {
     companyName: resolvedCompany,
     pixCity: resolvedCity,
     amount: Number(amount),
-    txid: `LP${Date.now().toString().slice(-8)}`,
-    description: String(planName).slice(0, 30),
+    description: String(planName).slice(0, 25),
   });
   res.json({
     planName,
     amount: Number(amount),
     recipientName: resolvedCompany,
+    normalizedPixKey: resolvedPixKey,
     whatsapp: resolvedWhatsapp,
     pix,
   });

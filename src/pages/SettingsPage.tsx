@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Palette, QrCode, Save, Sparkles } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Palette, QrCode, Save, Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import type { PixData, User } from '../types';
@@ -21,13 +21,15 @@ export function SettingsPage() {
   const [documentId, setDocumentId] = useState(user?.document_id || '');
   const [whatsapp, setWhatsapp] = useState(user?.whatsapp || '');
   const [pixKey, setPixKey] = useState(user?.pix_key || '');
+  const [pixKeyType, setPixKeyType] = useState<'auto' | 'phone' | 'cpf' | 'cnpj' | 'email' | 'random'>('auto');
   const [pixCity, setPixCity] = useState(user?.pix_city || 'SAO PAULO');
   const [brandColor, setBrandColor] = useState(user?.brand_color || '#10b981');
   const [revenueGoal, setRevenueGoal] = useState(user?.revenue_goal || 10000);
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [testPix, setTestPix] = useState<PixData | null>(null);
+  const [testPix, setTestPix] = useState<(PixData & { normalizedKey?: string }) | null>(null);
+  const [copiedTest, setCopiedTest] = useState(false);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,12 +45,14 @@ export function SettingsPage() {
           document_id: documentId,
           whatsapp,
           pix_key: pixKey,
+          pix_key_type: pixKeyType,
           pix_city: pixCity,
           brand_color: brandColor,
           revenue_goal: revenueGoal,
         }),
       });
       setUser(res.user);
+      setPixKey(res.user.pix_key);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } finally {
@@ -57,15 +61,26 @@ export function SettingsPage() {
   };
 
   const generateTestPix = async () => {
-    const res = await api<{ pix: PixData }>('/api/public/checkout-pix', {
+    setCopiedTest(false);
+    const res = await api<{ pix: PixData; normalizedPixKey?: string }>('/api/public/checkout-pix', {
       method: 'POST',
       body: JSON.stringify({
-        planName: `Teste ${companyName}`,
+        planName: 'Teste Pix',
         amount: 1.0,
         pixKey: pixKey || user?.email,
+        pixKeyType,
+        companyName,
+        pixCity,
       }),
     });
-    setTestPix(res.pix);
+    setTestPix({ ...res.pix, normalizedKey: res.normalizedPixKey });
+  };
+
+  const copyTestPix = async () => {
+    if (!testPix?.brCode) return;
+    await navigator.clipboard.writeText(testPix.brCode);
+    setCopiedTest(true);
+    setTimeout(() => setCopiedTest(false), 2000);
   };
 
   return (
@@ -146,39 +161,58 @@ export function SettingsPage() {
             </div>
 
             <div className="grid sm:grid-cols-3 gap-3.5">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Tipo da Chave Pix</label>
+                <select
+                  value={pixKeyType}
+                  onChange={(e) =>
+                    setPixKeyType(e.target.value as 'auto' | 'phone' | 'cpf' | 'cnpj' | 'email' | 'random')
+                  }
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-sm text-white"
+                >
+                  <option value="auto">Auto-detectar</option>
+                  <option value="phone">Celular (+55)</option>
+                  <option value="cpf">CPF</option>
+                  <option value="cnpj">CNPJ</option>
+                  <option value="email">E-mail</option>
+                  <option value="random">Chave Aleatória</option>
+                </select>
+              </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs text-zinc-400 mb-1">
-                  Sua Chave Pix real (CPF, CNPJ, E-mail, +55 telefone ou Aleatória)
+                  Sua Chave Pix real (para celular, ex: +5521984740684)
                 </label>
                 <input
                   required
                   value={pixKey}
                   onChange={(e) => setPixKey(e.target.value)}
-                  placeholder="seu@email.com ou CNPJ ou +5511999998888"
+                  placeholder="+5521999998888 ou CPF/CNPJ/E-mail"
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-emerald-300 font-medium"
                 />
               </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">Cidade (sem acento)</label>
                 <input
                   value={pixCity}
                   onChange={(e) => setPixCity(e.target.value)}
-                  placeholder="SAO PAULO"
+                  placeholder="RIO DE JANEIRO"
                   className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white uppercase"
                 />
               </div>
-            </div>
-
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1">Meta de Faturamento (R$)</label>
-              <input
-                type="number"
-                min={1000}
-                step={500}
-                value={revenueGoal}
-                onChange={(e) => setRevenueGoal(Number(e.target.value))}
-                className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white font-bold tabular-nums"
-              />
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Meta de Faturamento (R$)</label>
+                <input
+                  type="number"
+                  min={1000}
+                  step={500}
+                  value={revenueGoal}
+                  onChange={(e) => setRevenueGoal(Number(e.target.value))}
+                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white font-bold tabular-nums"
+                />
+              </div>
             </div>
           </div>
 
@@ -247,11 +281,28 @@ export function SettingsPage() {
 
           {testPix?.qrDataUrl && (
             <div className="space-y-3 pt-2">
+              {testPix.normalizedKey && (
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 text-xs text-emerald-300 text-center">
+                  Chave formatada (BCB): <strong className="font-mono">{testPix.normalizedKey}</strong>
+                </div>
+              )}
               <div className="bg-white rounded-2xl p-3 w-48 mx-auto">
                 <img src={testPix.qrDataUrl} alt="QR Code de Teste" className="w-full h-auto" />
               </div>
+              <button
+                type="button"
+                onClick={copyTestPix}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs py-2.5 transition"
+              >
+                {copiedTest ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedTest ? 'Copia e Cola copiado!' : 'Copiar Pix Copia e Cola (R$ 1,00)'}
+              </button>
               <p className="text-[10px] font-mono text-zinc-400 bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 break-all">
                 {testPix.brCode}
+              </p>
+              <p className="text-[11px] text-zinc-500 leading-relaxed">
+                Dica: alguns bancos bloqueiam transferir Pix para a própria conta — se aparecer erro
+                no mesmo banco, teste lendo de outra conta bancária.
               </p>
             </div>
           )}
