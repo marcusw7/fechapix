@@ -2,7 +2,7 @@ services:
   - type: web
     name: fechapix
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: npm install && npm run build
     startCommand: npm start
     envVars:
@@ -10,3 +10,13 @@ services:
         value: production
       - key: FECHAPIX_SECRET
         generateValue: true
+      - key: OWNER_PIX_KEY
+        value: "+5521984740684"
+      - key: OWNER_COMPANY
+        value: "FechaPix"
+      - key: OWNER_PIX_CITY
+        value: "RIO DE JANEIRO"
+      - key: OWNER_WHATSAPP
+        value: "5521984740684"
+      - key: HIDE_DEMO
+        value: "false"
