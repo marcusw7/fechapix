@@ -3,9 +3,11 @@ services:
     name: fechapix
     runtime: node
     plan: free
-    buildCommand: npm install && npm run build
+    buildCommand: rm -f package-lock.json && npm install --include=dev && npm run build
     startCommand: npm start
     envVars:
+      - key: NODE_VERSION
+        value: "22.16.0"
       - key: NODE_ENV
         value: production
       - key: FECHAPIX_SECRET

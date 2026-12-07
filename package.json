@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "FechaPix — Propostas Comerciais Interativas com Assinatura Digital e Cobrança Pix Instantânea",
+  "engines": {
+    "node": ">=22.14.0"
+  },
   "scripts": {
     "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "node --watch server/index.js",
